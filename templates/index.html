@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AI Notes Summarizer</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="container">
+    <h1 class="title">AI Notes Summarizer</h1>
+
+    <form method="POST" enctype="multipart/form-data">
+      <div class="input-group">
+        <label for="text">Paste notes here:</label>
+        <textarea id="text" name="text" class="textarea">{{ original }}</textarea>
+      </div>
+
+      <p class="divider">— OR —</p>
+
+      <div class="upload-group">
+        <label for="file">Upload a .txt or .pdf file:</label>
+        <input id="file" type="file" name="file" />
+      </div>
+
+      <button class="btn" type="submit">Summarize</button>
+    </form>
+
+    {% if summary %}
+    <h2 class="summary-title">Summary</h2>
+    <div class="summary-box">
+      <pre class="formatted-summary">{{ summary|safe }}</pre>
+    </div>
+    {% endif %}
+  </div>
+</body>
+</html>
