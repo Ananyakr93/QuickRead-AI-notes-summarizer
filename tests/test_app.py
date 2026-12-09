@@ -322,13 +322,18 @@ class AppTests(unittest.TestCase):
         client = app.test_client()
         origin = "https://quickread.example.test"
         token = self.get_token(client, origin)
-        with patch("limits.storage.redis.RedisStorage.incr", side_effect=StorageError("unavailable")):
+        unavailable = StorageError(ConnectionError("backend connection details"))
+        with (
+            patch("limits.storage.redis.RedisStorage.incr", side_effect=unavailable),
+            self.assertLogs(app.logger, level="WARNING") as logs,
+        ):
             response = client.post("/", base_url=origin, headers={"Referer": origin + "/"}, data={
                 "csrf_token": token, "text": "Remember these notes",
             })
         self.assertEqual(response.status_code, 503)
         self.assertIn(b"temporarily unavailable", response.data)
         self.assertIn(b"Remember these notes</textarea>", response.data)
+        self.assertEqual(logs.output, ["WARNING:app:Rate-limit storage unavailable (ConnectionError)."])
         self.generate.assert_not_called()
 
     def assert_rejected(self, data, message, status=400):

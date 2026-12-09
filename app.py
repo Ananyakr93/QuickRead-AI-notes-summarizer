@@ -179,8 +179,13 @@ def create_app(test_config=None, *, on_vercel=False):
         )
 
     @app.errorhandler(StorageError)
-    def rate_limit_unavailable(_error):
-        app.logger.warning("Rate-limit storage unavailable.")
+    def rate_limit_unavailable(error):
+        failure = error.storage_error
+        cause = failure.__cause__ or failure.__context__
+        error_types = type(failure).__name__
+        if cause is not None:
+            error_types += f" caused by {type(cause).__name__}"
+        app.logger.warning("Rate-limit storage unavailable (%s).", error_types)
         return page(
             original=request.form.get("text", ""),
             error="Summarization is temporarily unavailable. Try again in a moment.",
