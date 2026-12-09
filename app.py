@@ -1,100 +1,194 @@
 import os
-import re
-from flask import Flask, render_template, request, redirect, url_for, flash
-import google.generativeai as genai
+import secrets
+from ipaddress import ip_address
+from pathlib import Path
+
 from dotenv import load_dotenv
-from PyPDF2 import PdfReader
+from flask import Flask, make_response, render_template, request
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from flask_wtf import CSRFProtect
+from flask_wtf.csrf import CSRFError
+from limits.errors import StorageError
+from markdown_it import MarkdownIt
+from markupsafe import Markup
 
-ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-load_dotenv(dotenv_path=ENV_PATH)
-
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-print("🔍 Loaded GEMINI_API_KEY =", bool(GEMINI_API_KEY))
-
-if not GEMINI_API_KEY:
-    raise RuntimeError("❗ ERROR: GEMINI_API_KEY not found in .env")
-
-genai.configure(api_key=GEMINI_API_KEY)
-
-model = genai.GenerativeModel("gemini-2.5-flash")  
-
-app = Flask(__name__)
-app.secret_key = "summarizer_secret_key"
+from diagrams import MAX_DIAGRAMS
+from notes import MAX_FILE_BYTES, MAX_PDF_PAGES, MAX_TEXT_CHARS, NotesError, file_limit_label, read_notes
+from summarizer import FORMATS, LENGTHS, SummaryError, generate_summary
 
 
-def clean_text(text: str) -> str:
-    text = text.replace("•", "- ")
-    text = text.replace("●", "- ")
-    text = text.replace("\t", " ")
-    return text.strip()
+# Support formatting without accepting raw HTML, links, or remote images.
+markdown = MarkdownIt("commonmark", {"html": False}).disable(
+    ["link", "image", "autolink"]
+)
 
-def format_markdown_to_html(text: str) -> str:
-    """
-    Convert Markdown-style **bold** and *italic* into HTML tags.
-    We use re.DOTALL so multi-line matches also work.
-    """
-    
-    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text, flags=re.DOTALL)
-    text = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"<em>\1</em>", text, flags=re.DOTALL)
-    return text
 
-def summarize_text(text: str) -> str:
+def render_summary(text):
+    tokens = markdown.parse(text)
+    for token in tokens:
+        if token.type in ("heading_open", "heading_close"):
+            token.tag = f"h{max(3, int(token.tag[1]))}"
+    return Markup(markdown.renderer.render(tokens, markdown.options, {}))
+
+
+def vercel_client_address():
+    # Vercel supplies this header at its ingress. Other hosts use REMOTE_ADDR.
     try:
-        cleaned = clean_text(text)
-        prompt = (
-            "Summarize the following text clearly into paragraphs and bullet points. "
-            "Use plain language, and mark important headings with double asterisks **like this**.\n\n"
-            f"TEXT:\n\n{cleaned}\n\n"
-            "Produce a neat summary. Use short paragraphs and bullets where helpful."
+        return str(ip_address(request.headers.get("x-vercel-forwarded-for", "")))
+    except ValueError:
+        return get_remote_address()
+
+
+def create_app(test_config=None, *, on_vercel=False):
+    load_dotenv(Path(__file__).with_name(".env"))
+    app = Flask(__name__, static_folder="public/static", static_url_path="/static")
+    public = on_vercel or os.getenv("PUBLIC_DEPLOYMENT", "").lower() == "true"
+    app.config.from_mapping(
+        PUBLIC_DEPLOYMENT=public,
+        SECRET_KEY=os.getenv("SECRET_KEY"),
+        GEMINI_API_KEY=os.getenv("GEMINI_API_KEY"),
+        GEMINI_MODEL=os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite",
+        GEMINI_TIMEOUT_MS=30_000,
+        MAX_FILE_BYTES=4_000_000 if on_vercel else MAX_FILE_BYTES,
+        MAX_CONTENT_LENGTH=4_450_000 if on_vercel else MAX_FILE_BYTES + 1_048_576,
+        MAX_FORM_MEMORY_SIZE=512 * 1024,
+        MAX_FORM_PARTS=8,
+        RATELIMIT_STORAGE_URI=os.getenv("RATELIMIT_STORAGE_URI") or "memory://",
+        RATELIMIT_HEADERS_ENABLED=True,
+        SUMMARIZE_RATE_LIMIT="6 per minute; 60 per hour",
+        SESSION_COOKIE_SAMESITE="Lax",
+    )
+    if on_vercel:
+        app.config.update(
+            RATELIMIT_KEY_PREFIX=f"quickread-{os.getenv('VERCEL_ENV') or 'production'}",
+            RATELIMIT_STORAGE_OPTIONS={
+                "socket_connect_timeout": 2,
+                "socket_timeout": 2,
+                "wrap_exceptions": True,
+            },
         )
-        response = model.generate_content(prompt)
-        # response.text should be a string
-        return response.text.strip()
-    except Exception as e:
-        return f"❗ Gemini Error: {e}"
+    if test_config:
+        app.config.update(test_config)
 
-def extract_pdf(file):
-    try:
-        reader = PdfReader(file)
-        text = ""
-        for page in reader.pages:
-            t = page.extract_text()
-            if t:
-                text += t + "\n"
-        return clean_text(text)
-    except Exception as e:
-        return f"PDF Extraction Error: {e}"
+    if on_vercel or app.config["PUBLIC_DEPLOYMENT"]:
+        if len(app.config["SECRET_KEY"] or "") < 32:
+            raise RuntimeError("Set SECRET_KEY to at least 32 random characters for public use.")
+        if not app.config["GEMINI_API_KEY"]:
+            raise RuntimeError("Set GEMINI_API_KEY before enabling public deployment.")
+        app.config.update(DEBUG=False, SESSION_COOKIE_SECURE=True)
+    if on_vercel and not app.config["RATELIMIT_STORAGE_URI"].startswith(("redis://", "rediss://")):
+        raise RuntimeError("Set RATELIMIT_STORAGE_URI to a shared Redis URL for the Vercel deployment.")
+    app.config["SECRET_KEY"] = app.config["SECRET_KEY"] or secrets.token_hex(32)
 
-@app.route("/", methods=["GET", "POST"])
-def index():
-    summary = ""
-    original = ""
+    limiter = Limiter(vercel_client_address if on_vercel else get_remote_address, app=app)
+    CSRFProtect(app)
+    file_limit = app.config["MAX_FILE_BYTES"]
+    upload_label = file_limit_label(file_limit)
 
-    if request.method == "POST":
-        pasted = request.form.get("text", "").strip()
-        file = request.files.get("file")
+    def page(*, original="", result=None, pages=(), length="standard", style="bullets",
+             include_diagrams=False, error="", status=200):
+        response = make_response(
+            render_template(
+                "index.html",
+                original=original,
+                summary=render_summary(result.text) if result else None,
+                summary_markdown=result.text if result else "",
+                diagrams=result.diagrams if result else (),
+                summary_pages=pages,
+                max_diagrams=MAX_DIAGRAMS,
+                include_diagrams=include_diagrams,
+                length=length,
+                style=style,
+                error=error,
+                max_file_bytes=file_limit,
+                upload_label=upload_label,
+                max_text_chars=MAX_TEXT_CHARS,
+                max_pdf_pages=MAX_PDF_PAGES,
+            ),
+            status,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
-        if file and file.filename.lower().endswith(".pdf"):
-            original = extract_pdf(file)
-        elif file and file.filename.lower().endswith(".txt"):
-            original = file.read().decode("utf-8", errors="ignore")
-        else:
-            original = pasted
+    @app.after_request
+    def add_security_headers(response):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; "
+            "frame-ancestors 'none'; form-action 'self'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        return response
 
-        if not original.strip():
-            flash("Please enter text or upload a valid file.")
-            return redirect(url_for("index"))
+    @app.get("/")
+    def index():
+        return page()
 
-        raw_summary = summarize_text(original)
+    def summarize():
+        original = request.form.get("text", "").replace("\r\n", "\n").replace("\r", "\n")
+        length = request.form.get("length", "standard")
+        style = request.form.get("style", "bullets")
+        include_diagrams = request.form.get("diagrams") == "1"
+        if length not in LENGTHS or style not in FORMATS:
+            return page(original=original, error="Choose a supported summary length and format.", status=400)
+        try:
+            notes = read_notes(original, request.files.get("file"), file_limit)
+            result = generate_summary(
+                notes, app.config, length=length, style=style, include_diagrams=include_diagrams,
+            )
+        except (NotesError, SummaryError) as error:
+            if isinstance(error, SummaryError):
+                app.logger.warning("Summary request failed (%s)", error.reason)
+            return page(
+                original=original, error=str(error), length=length, style=style,
+                include_diagrams=include_diagrams, status=error.status,
+            )
+        return page(
+            original=original, result=result, pages=notes.pages, length=length, style=style,
+            include_diagrams=include_diagrams,
+        )
 
-        print("\n----- RAW SUMMARY START -----\n")
-        print(raw_summary[:1000])  # print first 1000 chars
-        print("\n----- RAW SUMMARY END -----\n")
+    summarize_view = summarize
+    if limiter.enabled:
+        summarize_view = limiter.limit(lambda: app.config["SUMMARIZE_RATE_LIMIT"])(summarize)
+    app.add_url_rule("/", view_func=summarize_view, methods=["POST"])
 
-        summary_html = format_markdown_to_html(raw_summary)
-        summary = summary_html
+    @app.errorhandler(413)
+    def request_too_large(_error):
+        return page(
+            error=f"This submission is too large. Keep files within {upload_label} "
+            "and shorten any pasted notes.",
+            status=413,
+        )
 
-    return render_template("index.html", summary=summary, original=original)
+    @app.errorhandler(429)
+    def rate_limit_reached(_error):
+        return page(
+            original=request.form.get("text", ""),
+            error="You’ve reached the request limit. Wait a little and try again.",
+            status=429,
+        )
+
+    @app.errorhandler(CSRFError)
+    def expired_form(_error):
+        return page(
+            original=request.form.get("text", ""),
+            error="Your form expired. Try submitting your notes again.",
+            status=400,
+        )
+
+    @app.errorhandler(StorageError)
+    def rate_limit_unavailable(_error):
+        app.logger.warning("Rate-limit storage unavailable.")
+        return page(
+            original=request.form.get("text", ""),
+            error="Summarization is temporarily unavailable. Try again in a moment.",
+            status=503,
+        )
+
+    return app
+
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    create_app().run()

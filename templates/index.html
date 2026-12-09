@@ -1,37 +1,203 @@
 <!doctype html>
+{% macro empty_summary() -%}
+  <div class="empty-state">
+    <span class="empty-icon" aria-hidden="true"><i class="document-icon"></i></span>
+    <h3>Your summary will appear here</h3>
+    <p>Add your notes and select <strong>Summarize notes</strong> to get started.</p>
+  </div>
+{%- endmacro %}
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>AI Notes Summarizer</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Turn pasted notes, PDFs, and text files into a clear summary.">
+  <title>QuickRead</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
 </head>
 <body>
-  <div class="container">
-    <h1 class="title">AI Notes Summarizer</h1>
-
-    <form method="POST" enctype="multipart/form-data">
-      <div class="input-group">
-        <label for="text">Paste notes here:</label>
-        <textarea id="text" name="text" class="textarea">{{ original }}</textarea>
+  <a class="skip-link" href="#main">Skip to notes</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <h1 class="brand-heading">
+        <a class="brand" href="{{ url_for('index') }}">
+          <span class="brand-mark" aria-hidden="true"><i class="document-icon"></i></span>
+          QuickRead
+        </a>
+      </h1>
+      <div class="reading-settings" id="reading-settings" hidden>
+        <button type="button" id="large-text" class="button-secondary" aria-pressed="false">Larger text</button>
+        <button type="button" id="dark-mode" class="button-secondary" aria-pressed="false">Dark mode</button>
       </div>
-
-      <p class="divider">— OR —</p>
-
-      <div class="upload-group">
-        <label for="file">Upload a .txt or .pdf file:</label>
-        <input id="file" type="file" name="file" />
-      </div>
-
-      <button class="btn" type="submit">Summarize</button>
-    </form>
-
-    {% if summary %}
-    <h2 class="summary-title">Summary</h2>
-    <div class="summary-box">
-      <pre class="formatted-summary">{{ summary|safe }}</pre>
     </div>
-    {% endif %}
-  </div>
+  </header>
+
+  <main class="shell" id="main" tabindex="-1">
+    <div class="workspace" id="workspace">
+      <section class="panel" id="notes-panel" aria-labelledby="notes-title">
+        <div class="panel-heading">
+          <h2 id="notes-title">Your notes</h2>
+          <button type="button" class="text-button" id="start-over" hidden>Start over</button>
+        </div>
+
+        <form id="notes-form" action="{{ url_for('summarize') }}" method="post"
+              enctype="multipart/form-data" data-max-bytes="{{ max_file_bytes }}" data-upload-label="{{ upload_label }}"
+              data-max-chars="{{ max_text_chars }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div id="form-feedback">
+            {% if error %}<p class="error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+          </div>
+          <div class="text-field">
+            <div class="field-header">
+              <label for="notes">Paste notes</label>
+              <output for="notes" class="count" id="note-count" aria-live="off" hidden></output>
+            </div>
+            <textarea id="notes" name="text" rows="7" aria-describedby="note-limit"
+                      placeholder="Paste your class notes, meeting notes, or a section of a document…">
+{{- "\n" + original }}</textarea>
+            <span class="visually-hidden" id="note-limit">Up to {{ "{:,}".format(max_text_chars) }} characters.</span>
+          </div>
+          <label class="draft-option" id="draft-option" hidden>
+            <input type="checkbox" id="remember-notes">
+            Save pasted notes on this device
+          </label>
+
+          <div class="divider"><span>or</span></div>
+
+          <div class="upload-field">
+            <label for="file" class="upload-control" id="drop-zone">
+              <span class="upload-icon" aria-hidden="true">↑</span>
+              <span class="upload-label">
+                <strong id="upload-label">Choose a file</strong>
+                <span id="file-hint">TXT or PDF · up to {{ upload_label }} · {{ max_pdf_pages }} PDF pages</span>
+              </span>
+              <input id="file" name="file" type="file" accept=".txt,.pdf,text/plain,application/pdf"
+                     aria-describedby="file-hint upload-rule">
+            </label>
+            <p class="hint" id="upload-rule">If you add both, the uploaded file is used.</p>
+            <div class="selected-file" id="selected-file" hidden>
+              <span id="filename" role="status"></span>
+              <button type="button" id="remove-file" class="text-button">Remove file</button>
+            </div>
+          </div>
+
+          <div class="summary-options">
+            <div class="summary-option">
+              <label for="summary-length">Summary length</label>
+              <select id="summary-length" name="length">
+                <option value="short"{% if length == "short" %} selected{% endif %}>Quick</option>
+                <option value="standard"{% if length == "standard" %} selected{% endif %}>Standard</option>
+                <option value="detailed"{% if length == "detailed" %} selected{% endif %}>Detailed</option>
+              </select>
+            </div>
+            <div class="summary-option">
+              <label for="summary-format">Format</label>
+              <select id="summary-format" name="style">
+                <option value="bullets"{% if style == "bullets" %} selected{% endif %}>Bullet points</option>
+                <option value="paragraphs"{% if style == "paragraphs" %} selected{% endif %}>Paragraphs</option>
+                <option value="outline"{% if style == "outline" %} selected{% endif %}>Study outline</option>
+              </select>
+            </div>
+          </div>
+          <label class="draft-option diagram-option">
+            <input type="checkbox" id="include-diagrams" name="diagrams" value="1"
+                   aria-describedby="diagram-hint"{% if include_diagrams %} checked{% endif %}>
+            Include diagrams when helpful
+          </label>
+          <p class="hint diagram-hint" id="diagram-hint">Up to {{ max_diagrams }} flowcharts, timelines, or concept maps.</p>
+          <div class="submit-actions">
+            <button class="button-primary" id="summarize-button" type="submit">
+              <span id="submit-label">Summarize notes</span>
+              <span class="button-arrow" aria-hidden="true">→</span>
+            </button>
+            <button type="button" id="cancel-summary" class="button-secondary" hidden>Cancel</button>
+          </div>
+          <div class="retry-actions" id="retry-actions" hidden>
+            <span id="retry-note"></span>
+            <button type="button" id="retry-summary" class="text-button">Try again</button>
+          </div>
+
+        </form>
+      </section>
+
+      <section class="panel result-panel" id="result-panel" aria-labelledby="summary-title">
+        <div class="panel-heading">
+          <h2 id="summary-title">Summary</h2>
+          <button type="button" id="focus-mode" class="button-secondary" aria-pressed="false" hidden>Focus mode</button>
+        </div>
+
+        <div class="result-tools" id="result-tools" hidden>
+          <div class="result-actions">
+            <button type="button" id="copy-summary" class="button-secondary">Copy summary text</button>
+            <details class="download-options" id="download-options">
+              <summary class="button-secondary">Download</summary>
+              <div class="download-menu">
+                <button type="button" class="text-button" id="download-txt">Plain text (.txt)</button>
+                <button type="button" class="text-button" id="download-md">Markdown (.md)</button>
+              </div>
+            </details>
+          </div>
+          <div class="summary-search" role="search" aria-label="Search summary">
+            <label class="visually-hidden" for="find-summary">Find in summary</label>
+            <input id="find-summary" type="search" placeholder="Find in summary" autocomplete="off">
+            <span id="match-count" role="status"></span>
+            <button type="button" class="button-secondary" id="find-previous" aria-label="Previous match" disabled>↑</button>
+            <button type="button" class="button-secondary" id="find-next" aria-label="Next match" disabled>↓</button>
+          </div>
+        </div>
+
+        <div id="summary-result" class="result-body">
+          {% if summary %}
+            <div class="formatted-summary" id="summary-text" data-pages="{{ summary_pages | join(',') }}">{{ summary }}</div>
+            <template id="summary-markdown">{{ summary_markdown }}</template>
+            {% if diagrams %}
+              <section class="summary-diagrams" aria-labelledby="diagram-title">
+                <h3 id="diagram-title">Diagrams</h3>
+                {% for diagram in diagrams %}
+                  <figure class="diagram-card">
+                    <figcaption>
+                      <span class="diagram-type">{{ diagram.type_label }}</span>
+                      <h4>{{ diagram.title }}</h4>
+                    </figcaption>
+                    {% if diagram.kind == "timeline" %}
+                      <ol class="diagram-timeline" role="list">
+                        {% for node in diagram.nodes %}<li>{{ node }}</li>{% endfor %}
+                      </ol>
+                    {% else %}
+                      <div class="diagram-graph" data-kind="{{ diagram.kind }}">
+                        <canvas aria-hidden="true" hidden></canvas>
+                        {% for row in diagram.rows %}
+                          <div class="diagram-row">
+                            {% for index in row %}
+                              <span class="diagram-node" data-node="{{ index }}">{{ diagram.nodes[index] }}</span>
+                            {% endfor %}
+                          </div>
+                        {% endfor %}
+                        <details class="diagram-links">
+                          <summary>Connections</summary>
+                          <ul>
+                            {% for link in diagram.links %}
+                              <li data-start="{{ link.start }}" data-end="{{ link.end }}">
+                                {{ diagram.nodes[link.start] }} → {{ diagram.nodes[link.end] }}{% if link.label %} ({{ link.label }}){% endif %}
+                              </li>
+                            {% endfor %}
+                          </ul>
+                        </details>
+                      </div>
+                    {% endif %}
+                  </figure>
+                {% endfor %}
+              </section>
+            {% endif %}
+          {% else %}
+            {{ empty_summary() }}
+          {% endif %}
+        </div>
+        <template id="empty-summary">{{ empty_summary() }}</template>
+      </section>
+    </div>
+
+    <p id="app-status" class="visually-hidden" role="status"></p>
+  </main>
 </body>
 </html>
