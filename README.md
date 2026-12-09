@@ -2,6 +2,8 @@
 
 QuickRead turns pasted notes, TXT files, and text-based PDFs into summaries you can review, search, and share. Use it to pull key points from lecture notes, meeting notes, or a longer document.
 
+https://quickread-ochre.vercel.app/
+
 [Run locally](#run-locally) · [Deploy to Vercel](#deploy-to-vercel)
 
 ![QuickRead showing sample notes beside a formatted summary, with controls for length, format, and diagrams](docs/quickread.png)
