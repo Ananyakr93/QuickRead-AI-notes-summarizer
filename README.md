@@ -1,19 +1,44 @@
 # QuickRead
 
-A small Flask app that turns pasted notes, TXT files, and text-based PDFs into a formatted Gemini summary.
+QuickRead turns pasted notes, TXT files, and text-based PDFs into summaries you can review, search, and share. Use it to pull key points from lecture notes, meeting notes, or a longer document.
 
-## Using QuickRead
+[Run locally](#run-locally) · [Deploy to Vercel](#deploy-to-vercel)
 
-- Paste notes, choose a file, or drop a file onto the upload area. Then select a summary length and format.
-- Use **Cancel** to stop waiting for a result and **Try again** to resubmit the current input. A request already sent to Gemini may still finish on the server.
-- Copy the summary as plain text or download it as TXT or Markdown. Use **Find in summary**, **Focus mode**, **Larger text**, or **Dark mode** for reading.
-- Select **Include diagrams when helpful** to let Gemini add up to three flowcharts, timelines, or concept maps below the summary. Diagrams are generated from the notes or extracted PDF text. The browser draws them from labels and connections returned by Gemini.
-- When Gemini includes a valid PDF page reference, select it to open that page in the original file. Links use the file selected in the current browser session. Gemini’s references can be checked against the source PDF.
-- Draft saving is opt-in and stores pasted notes in this browser. **Start over** clears the current notes, attachment, and summary. Turning off draft saving removes the saved notes.
+![QuickRead showing sample notes beside a formatted summary, with controls for length, format, and diagrams](docs/quickread.png)
+
+*Local QuickRead preview with sample notes.*
+
+## Features
+
+- Paste notes or drag in a TXT or PDF file. Choose a quick, standard, or detailed summary in bullet points, paragraphs, or a study outline.
+- Enable **Include diagrams when helpful** to get up to three flowcharts, timelines, or concept maps. For PDFs, valid page references open the original document at the cited page.
+- Copy the summary as plain text or download it as TXT or Markdown.
+- Search the summary and switch on focus mode, larger text, or dark mode.
+- Save pasted drafts in the current browser by opting in. Use **Start over** to clear the notes, attachment, and result, or turn off draft saving to remove the stored draft.
+- Cancel to stop waiting or retry with your current input. A request already sent to Gemini may still finish on the server.
+
+## How it works
+
+Flask validates each submission and extracts PDF text with pypdf. It sends the pasted or extracted text to Gemini, then renders the summary as Markdown with raw HTML disabled. The browser draws diagrams from labels and connections returned by Gemini and opens PDF references from the selected file. Redis shares rate limits across Vercel function instances.
+
+| Input | Limit |
+| --- | --- |
+| Pasted notes | 60,000 characters |
+| UTF-8 TXT or text-based PDF | 5 MB locally or 4 MB on Vercel |
+| PDF length | 100 pages |
+
+An uploaded file takes precedence when both a file and pasted text are present. For scanned PDFs, use OCR first and paste the extracted text. QuickRead sends only the submitted text to Gemini and keeps the original upload and summary out of its application logs.
+
+Diagrams are off by default. Enabling them adds up to 1,200 tokens to the configured output budget of the same Gemini request. The resulting limits for Quick, Standard, and Detailed are 1,968, 3,248, and 5,296 tokens. Actual usage varies, and drawing diagrams in the browser uses no Gemini tokens.
 
 ## Run locally
 
-Use Python 3.10 or newer. Create a virtual environment, install the dependencies, and copy `.env.example` to `.env`.
+Use Python 3.10 or newer and a [Gemini API key from Google AI Studio](https://aistudio.google.com/apikey).
+
+```text
+git clone https://github.com/Ananyakr93/AI-notes-summarizer.git
+cd AI-notes-summarizer
+```
 
 ### Windows PowerShell
 
@@ -32,48 +57,66 @@ python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Set `GEMINI_API_KEY` in `.env` with your [Google AI Studio API key](https://aistudio.google.com/apikey). Set `GEMINI_MODEL` if you want a different Gemini model. The default is `gemini-3.5-flash-lite`.
+Open `.env` and set `GEMINI_API_KEY`. The default model is `gemini-3.5-flash-lite`. Set `GEMINI_MODEL` to choose another supported model. Keep real values in `.env` for local development or in your host’s secret settings.
 
-On Windows, start the app with `.\.venv\Scripts\python.exe -m flask --app app run`. On macOS or Linux, use `python -m flask --app app run` in the activated environment. Open [http://127.0.0.1:5000](http://127.0.0.1:5000).
-
-## Supported inputs
-
-- Paste up to 60,000 characters or choose a TXT or PDF file up to 5 MB. If you supply both, the file takes precedence.
-- TXT files use UTF-8. PDFs support up to 100 pages and must contain selectable text. For scanned documents, paste the transcribed text.
-- The app sends the submitted text to the Gemini API. It does not send the original file or write notes and summaries to application logs.
-
-### Diagram token budget
-
-Diagrams are off by default. Turning them on uses the same Gemini call as the summary, adds instructions and a JSON schema, and increases that request’s maximum output budget by 1,200 tokens. The configured maximums are 1,968 for Quick, 3,248 for Standard, and 5,296 for Detailed. Actual consumption varies with the response. Drawing the diagrams in the browser uses no Gemini tokens.
+Start QuickRead with `.\.venv\Scripts\python.exe -m flask --app app run` on Windows or `python -m flask --app app run` on macOS or Linux. Open [http://127.0.0.1:5000](http://127.0.0.1:5000).
 
 ## Run the tests
 
-From the same virtual environment, run `python -m unittest discover -s tests -v`. On Windows without activation, replace `python` with `.\.venv\Scripts\python.exe`. The tests mock Gemini and need no API key.
+```sh
+python -m unittest discover -s tests -v
+```
 
-## Serve in production
-
-1. Set `PUBLIC_DEPLOYMENT=true`, `GEMINI_API_KEY`, and a random `SECRET_KEY` in the environment. Generate a secret with `python -c "import secrets; print(secrets.token_hex(32))"`. Use the same secret across replicas.
-2. Run Waitress from the virtual environment behind your HTTPS reverse proxy. This example trusts a reverse proxy on the same machine that sets the original client address and scheme.
-
-   ```text
-   waitress-serve --listen=127.0.0.1:8000 --trusted-proxy=127.0.0.1 --trusted-proxy-headers="x-forwarded-for x-forwarded-proto" --max-request-body-size=7340032 --call app:create_app
-   ```
-
-3. Configure the proxy to preserve the public host and overwrite incoming forwarding headers with trusted values. Adapt the listen address and trusted proxy address to your hosting environment. Allow at least 6 MiB for the request body and more than 30 seconds for upstream responses.
-4. The default limiter allows six submissions per minute and 60 per hour per client IP. The in-memory store works with one Waitress process. For multiple processes or replicas, set `RATELIMIT_STORAGE_URI` to a shared Redis instance, such as `redis://redis:6379/0`.
+On Windows without activating the virtual environment, use `.\.venv\Scripts\python.exe` in place of `python`. The tests mock Gemini and cover note and file submissions, diagrams, limits, and deployment behavior. They run without an API key.
 
 ## Deploy to Vercel
 
-1. Import the repository containing the updated QuickRead source into Vercel. Select the Flask framework preset and use the repository root as the project root. The configuration points Vercel at `wsgi.py` and serves the browser assets from `public/static`.
-2. Create or connect a Redis database that offers a Redis connection URL. Use its TLS connection URL, which starts with `rediss://`, when available. A Redis REST endpoint does not work with Flask-Limiter.
-3. In the Vercel project's **Environment Variables**, configure the values below for Production. Configure Preview separately if you plan to test a preview deployment.
+1. Import this repository into Vercel. Select **Flask**, use the repository root, and leave the build and install settings at their defaults.
+2. Create a Redis database, such as Upstash Redis, and copy its read/write TLS connection URL from **Connect → TCP**. Use the full URL beginning with `rediss://`.
+3. Add the variables below under **Environment Variables** for Production. Configure Preview separately if you will use preview deployments.
 
    | Variable | Value |
    | --- | --- |
-   | `GEMINI_API_KEY` | Your new Gemini API key, saved as a secret |
+   | `GEMINI_API_KEY` | Your Gemini API key, saved as a secret |
    | `SECRET_KEY` | A random string of at least 32 characters, saved as a secret |
-   | `RATELIMIT_STORAGE_URI` | The Redis connection URL, saved as a secret |
+   | `RATELIMIT_STORAGE_URI` | The full Redis connection URL, saved as a secret |
    | `PUBLIC_DEPLOYMENT` | `true` |
 
-   Generate a Flask secret with `python -c "import secrets; print(secrets.token_hex(32))"` and put it in Vercel. Keep the same secret across function instances in each environment. Local `.env` files are excluded from deployment.
-4. Deploy and test a PDF on the hosted URL. Check that the summary displays and the cited page links open the original PDF. The Vercel upload limit in QuickRead is 4 MB per file to allow room for the form data within the platform request limit.
+   To generate the Flask secret, run `python -c "import secrets; print(secrets.token_hex(32))"`. Keep the same secret across replicas in an environment.
+
+4. Deploy, then upload a PDF under 4 MB on the hosted URL. Verify that the summary loads and any cited pages open the source PDF.
+
+<details>
+<summary>Run on another Python host</summary>
+
+Set the production variables above and run Waitress behind an HTTPS reverse proxy. For a proxy on the same machine:
+
+```text
+waitress-serve --listen=127.0.0.1:8000 --trusted-proxy=127.0.0.1 --trusted-proxy-headers="x-forwarded-for x-forwarded-proto" --max-request-body-size=7340032 --call app:create_app
+```
+
+Configure the proxy to preserve the public host and overwrite forwarding headers with trusted values. Allow at least 6 MiB for the request body and more than 30 seconds for the upstream response. The default limits are six submissions per minute and 60 per hour per client IP. The in-memory store works for one Waitress process. Use a shared Redis connection via `RATELIMIT_STORAGE_URI` for multiple processes or replicas.
+
+</details>
+
+## Troubleshooting
+
+| What you see | What to check |
+| --- | --- |
+| QuickRead asks for a Gemini key | Set `GEMINI_API_KEY` in your local `.env` or Vercel’s Production environment. Restart the local app or redeploy. |
+| Vercel shows `FUNCTION_INVOCATION_FAILED` | Open the deployment’s runtime logs for the startup exception. If a Python module is missing, check the build logs and the dependencies in `pyproject.toml`, which Vercel uses for installation. |
+| The homepage opens, but summarizing returns 503 | Check **Runtime Logs**. If Redis reports `AuthenticationError`, replace `RATELIMIT_STORAGE_URI` with the full read/write TCP URL from Upstash, then redeploy. Use the TCP connection details for this app. |
+| A file is rejected as too large | Shorten the document or split it into smaller sections within the input limits above. |
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `app.py` and `wsgi.py` | Flask routes and the Vercel entry point |
+| `notes.py` | File validation and text extraction |
+| `summarizer.py` and `diagrams.py` | Gemini requests and diagram validation |
+| `templates/` and `public/static/` | Interface, styles, and browser controls |
+| `tests/` | Automated application tests |
+| `requirements.txt` and `pyproject.toml` | Local and Vercel dependencies. Update both when changing a dependency. |
+
+Use [GitHub Issues](https://github.com/Ananyakr93/AI-notes-summarizer/issues) to report a problem. Include steps to reproduce it and redact any keys, connection URLs, or document contents from the log excerpt.
