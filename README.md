@@ -36,8 +36,8 @@ Diagrams are off by default. Enabling them adds up to 1,200 tokens to the config
 Use Python 3.10 or newer and a [Gemini API key from Google AI Studio](https://aistudio.google.com/apikey).
 
 ```text
-git clone https://github.com/Ananyakr93/AI-notes-summarizer.git
-cd AI-notes-summarizer
+git clone https://github.com/Ananyakr93/QuickRead-AI-notes-summarizer.git
+cd QuickRead-AI-notes-summarizer
 ```
 
 ### Windows PowerShell
@@ -119,4 +119,4 @@ Configure the proxy to preserve the public host and overwrite forwarding headers
 | `tests/` | Automated application tests |
 | `requirements.txt` and `pyproject.toml` | Local and Vercel dependencies. Update both when changing a dependency. |
 
-Use [GitHub Issues](https://github.com/Ananyakr93/AI-notes-summarizer/issues) to report a problem. Include steps to reproduce it and redact any keys, connection URLs, or document contents from the log excerpt.
+Use [GitHub Issues](https://github.com/Ananyakr93/QuickRead-AI-notes-summarizer/issues) to report a problem. Include steps to reproduce it and redact any keys, connection URLs, or document contents from the log excerpt.
